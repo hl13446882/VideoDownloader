@@ -761,6 +761,8 @@ const NEW_KIND = '__new__';
 const MODE_KEY = 'vd-local-gallery-mode';
 const norm = id => String(id||'').replace(/-/g,'').toLowerCase();
 const video = document.getElementById('player');
+const warmupTasks = new Map();
+const prefetchedMedia = new Map();
 const dlg = document.getElementById('editDlg');
 const kindDlg = document.getElementById('kindDlg');
 const kindSelect = document.getElementById('kindSelect');
@@ -874,6 +876,62 @@ function syncButtons(){
     document.getElementById('pos').textContent = (index+1) + ' / ' + playlist.length;
   else
     document.getElementById('pos').textContent = '';
+}
+
+function scheduleWarmups(){
+  if(index < 0 || !playlist.length) return;
+  const wanted = playlist.slice(index + 1, index + 3)
+    .filter(item => item && !item.isPrivateKind && !item.isEncrypted && item.streamUrl)
+    .map(item => ({ id: itemId(item), url: item.streamUrl }))
+    .filter(item => item.id);
+  const wantedById = new Map(wanted.map(item => [item.id, item]));
+
+  for(const [id, task] of warmupTasks){
+    if(!wantedById.has(id) || wantedById.get(id).url !== task.url){
+      task.controller?.abort();
+      warmupTasks.delete(id);
+    }
+  }
+  for(const item of wanted){
+    if(warmupTasks.has(item.id)) continue;
+    if(prefetchedMedia.get(item.id) === item.url) continue;
+    prefetchedMedia.delete(item.id);
+    const controller = new AbortController();
+    const task = { url: item.url, controller };
+    warmupTasks.set(item.id, task);
+    void (async () => {
+      let completed = false;
+      try {
+        const response = await fetch(item.url, {
+          headers: { Range: 'bytes=0-8388607' },
+          signal: controller.signal,
+          credentials: 'same-origin'
+        });
+        if(response.status !== 206) return;
+        if(response.body){
+          const reader = response.body.getReader();
+          while(true){
+            const { done } = await reader.read();
+            if(done) break;
+          }
+          completed = !controller.signal.aborted;
+        } else {
+          await response.arrayBuffer();
+          completed = !controller.signal.aborted;
+        }
+      } catch(ex) {
+        if(!controller.signal.aborted) console.debug('video data prefetch skipped', ex);
+      } finally {
+        if(completed) prefetchedMedia.set(item.id, item.url);
+        if(warmupTasks.get(item.id) === task) task.controller = null;
+      }
+    })();
+  }
+}
+
+function cancelWarmups(){
+  for(const task of warmupTasks.values()) task.controller?.abort();
+  warmupTasks.clear();
 }
 
 function esc(s){ return String(s??'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -1216,15 +1274,24 @@ async function loadById(id, { push } = { push: false }){
       syncFsButton();
     }
     video.play().catch(() => {});
+    scheduleWarmups();
   };
-  video.onloadeddata = onReady;
-  video.oncanplay = onReady;
-  video.onerror = () => {
+  const activeVideo = video;
+  activeVideo.onloadeddata = onReady;
+  activeVideo.oncanplay = onReady;
+  activeVideo.onerror = () => {
     if(token !== loadToken) return;
     setMediaReady(false);
   };
-  video.src = streamUrl;
-  video.load();
+  activeVideo.onended = () => {
+    if(index >= 0 && index < playlist.length - 1) go(1);
+  };
+  activeVideo.ondblclick = e => {
+    e.preventDefault();
+    toggleFullscreen();
+  };
+  activeVideo.src = streamUrl;
+  activeVideo.load();
 }
 
 function go(delta){
@@ -1236,6 +1303,7 @@ function go(delta){
   if(!id) return;
   index = next;
   syncButtons();
+  scheduleWarmups();
   loadById(id, { push: true });
 }
 
@@ -1258,15 +1326,6 @@ document.getElementById('btnPrev').onclick = () => go(-1);
 document.getElementById('btnNext').onclick = () => go(1);
 document.getElementById('btnFs').onclick = () => toggleFullscreen();
 
-video.addEventListener('ended', () => {
-  if(index >= 0 && index < playlist.length - 1) go(1);
-});
-
-video.addEventListener('dblclick', e => {
-  e.preventDefault();
-  toggleFullscreen();
-});
-
 document.addEventListener('keydown', e => {
   if(e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
   if(dlg.open || kindDlg.open || privacyDlg.open) return;
@@ -1288,8 +1347,11 @@ window.addEventListener('wheel', e => {
 window.addEventListener('popstate', () => {
   const id = idFromPath(location.pathname);
   index = playlist.findIndex(x => itemId(x) === id);
+  scheduleWarmups();
   loadById(id, { push: false });
 });
+
+window.addEventListener('pagehide', cancelWarmups);
 
 boot();
 </script>

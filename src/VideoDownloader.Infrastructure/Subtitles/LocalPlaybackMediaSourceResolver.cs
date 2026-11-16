@@ -28,7 +28,7 @@ public sealed class LocalPlaybackMediaSourceResolver
         CancellationToken cancellationToken = default)
     {
         if (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var uri) ||
-            !LocalLibraryHost.IsLocalPlayerUrl(uri))
+            !IsLocalPlayerUrl(uri))
             return null;
 
         var idText = uri.AbsolutePath["/play/".Length..].Trim('/');
@@ -39,6 +39,11 @@ public sealed class LocalPlaybackMediaSourceResolver
         var job = await _repository.GetByIdAsync(jobId, cancellationToken).ConfigureAwait(false);
         return FromCompletedJob(job);
     }
+
+    private static bool IsLocalPlayerUrl(Uri uri) =>
+        uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+        uri.Port == LocalLibraryHost.PreferredPort &&
+        uri.AbsolutePath.StartsWith("/play/", StringComparison.OrdinalIgnoreCase);
 
     public static LocalPlaybackMediaSource? FromCompletedJob(DownloadJob? job)
     {

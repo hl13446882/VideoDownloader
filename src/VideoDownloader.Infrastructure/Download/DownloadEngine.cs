@@ -105,7 +105,12 @@ public sealed class DownloadEngine : IDownloadEngine, IDisposable
         // Persist the full quality ladder so 403 recovery can resume the same object.
         variant = MediaVariantAlternatives.WithLadder(variant, siblingVariants);
 
-        if (await TryRefreshCompletedDuplicateAsync(variant, ct) is Guid existingId)
+        // Title stays within MaxStemLength; duration/resolution/size meta is preserved.
+        var stem = DownloadFileNameBuilder.FinalizeEnqueueStem(SanitizeFileName(displayName));
+        var extension = ResolveDownloadExtension(variant);
+
+        // Skip re-download when the library already has the same object, file name, or page URL.
+        if (await TryRefreshCompletedDuplicateAsync(variant, stem, extension, pageUrl, ct) is Guid existingId)
             return existingId;
 
         if (_license.DownloadLimitBytes is int demoLimit && variant.TotalContentLength is long total && total > demoLimit)
@@ -122,9 +127,6 @@ public sealed class DownloadEngine : IDownloadEngine, IDisposable
         var saveDir = DownloadSiteFolder.CombineSaveDirectory(rootSaveDir, pageUrl);
         Directory.CreateDirectory(saveDir);
 
-        // Title stays within MaxStemLength; duration/resolution/size meta is preserved.
-        var stem = DownloadFileNameBuilder.FinalizeEnqueueStem(SanitizeFileName(displayName));
-        var extension = ResolveDownloadExtension(variant);
         DownloadJob job;
         lock (_targetPathSync)
         {
@@ -160,12 +162,19 @@ public sealed class DownloadEngine : IDownloadEngine, IDisposable
     }
 
     /// <summary>
-    /// If a completed job already holds the same durable object (identity / stable URL + size)
-    /// and the file is still on disk, bump its download time and skip a second transfer.
+    /// If a completed job already holds the same durable object (identity / stable URL + size),
+    /// the same file name, or the same reference page URL — and the file is still on disk —
+    /// bump its download time and skip a second transfer.
     /// </summary>
-    private async Task<Guid?> TryRefreshCompletedDuplicateAsync(MediaVariant variant, CancellationToken ct)
+    private async Task<Guid?> TryRefreshCompletedDuplicateAsync(
+        MediaVariant variant,
+        string stem,
+        string extension,
+        Uri? pageUrl,
+        CancellationToken ct)
     {
         DownloadJob? best = null;
+        string? matchReason = null;
         foreach (var job in _jobs.Values)
         {
             if (job.Status != DownloadStatus.Completed)
@@ -185,16 +194,33 @@ public sealed class DownloadEngine : IDownloadEngine, IDisposable
                 continue;
             }
 
-            if (!CompletedDownloadMatcher.MatchesCompletedObject(
+            string? reason = null;
+            if (CompletedDownloadMatcher.MatchesCompletedObject(
                     job.Variant,
                     variant,
                     job.ExpectedTotalBytes,
                     onDisk))
+            {
+                reason = "identity/stable-url";
+            }
+            else if (LibraryDocumentMatcher.SameFileName(job, stem, extension))
+            {
+                reason = "file-name";
+            }
+            else if (LibraryDocumentMatcher.SamePageUrl(job.PageUrl, pageUrl))
+            {
+                reason = "page-url";
+            }
+
+            if (reason is null)
                 continue;
 
             if (best is null ||
                 (job.CompletedAt ?? job.UpdatedAt) > (best.CompletedAt ?? best.UpdatedAt))
+            {
                 best = job;
+                matchReason = reason;
+            }
         }
 
         if (best is null)
@@ -205,8 +231,9 @@ public sealed class DownloadEngine : IDownloadEngine, IDisposable
         best.CompletedAt = now;
         await _repository.SaveAsync(best, ct);
         _logger.LogInformation(
-            "Skipped duplicate download for job {JobId}; refreshed CompletedAt (identity/stable URL + size match).",
-            best.Id);
+            "Skipped duplicate download for job {JobId}; refreshed CompletedAt ({Reason} match).",
+            best.Id,
+            matchReason);
         return best.Id;
     }
 

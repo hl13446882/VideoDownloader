@@ -39,7 +39,9 @@ public partial class MainWindow : Window
         try
         {
             BeginReport();
-            if (Environment.GetCommandLineArgs().Contains("--local"))
+            if (Environment.GetCommandLineArgs().Contains("--youtube-modes") || Environment.GetCommandLineArgs().Contains("--probe-parity"))
+                exitCode = await RunYouTubeModeAcceptanceAsync() ? 0 : 2;
+            else if (Environment.GetCommandLineArgs().Contains("--local"))
                 exitCode = await RunLocalAcceptanceAsync() ? 0 : 2;
             else if (Environment.GetCommandLineArgs().Contains("--live"))
                 exitCode = await RunLiveAcceptanceAsync(urls) ? 0 : 2;

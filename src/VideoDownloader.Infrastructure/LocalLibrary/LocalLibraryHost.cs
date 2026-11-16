@@ -905,10 +905,16 @@ public sealed class LocalLibraryHost : IAsyncDisposable
         var ct = GuessContentType(path);
         ctx.Response.Headers["Accept-Ranges"] = "bytes";
         ctx.Response.ContentType = ct;
+        var info = new FileInfo(path);
+        ctx.Response.Headers["ETag"] = $"\"{length:x}-{info.LastWriteTimeUtc.Ticks:x}\"";
+        ctx.Response.Headers["Last-Modified"] = info.LastWriteTimeUtc.ToString("R", CultureInfo.InvariantCulture);
 
         long s2 = 0;
         long e2 = length - 1;
         var range2 = ctx.Request.Headers["Range"];
+        ctx.Response.Headers["Cache-Control"] = privateKind || string.IsNullOrWhiteSpace(range2)
+            ? "no-store"
+            : "private, max-age=300";
         if (!string.IsNullOrWhiteSpace(range2) &&
             range2.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
         {

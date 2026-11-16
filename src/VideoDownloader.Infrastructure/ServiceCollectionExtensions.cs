@@ -79,6 +79,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ILibraryKindCatalog, SqliteLibraryKindCatalog>();
         services.AddSingleton<IDownloadBackendRouter, DownloadBackendRouter>();
         services.AddSingleton<IDownloadEngine, DownloadEngine>();
+        services.AddSingleton<LibraryIdleCleanupService>();
         services.AddSingleton<AutoDownloadScheduler>();
         services.AddSingleton<IMediaAddressRediscoverer, BrowserMediaAddressRediscoverer>();
         services.AddSingleton<IFfmpegAdapter, FfmpegAdapter>();

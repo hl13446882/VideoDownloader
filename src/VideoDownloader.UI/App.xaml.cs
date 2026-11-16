@@ -113,6 +113,7 @@ public partial class App : Application
             };
 
             _services.GetRequiredService<VideoDownloader.Infrastructure.Subtitles.SubtitleIdlePrewarmService>().Start();
+            _services.GetRequiredService<VideoDownloader.Infrastructure.Download.LibraryIdleCleanupService>().Start();
 
             ClientUpdateCoordinator.ShowPreviousFailureIfAny(loc);
             _ = ClientUpdateCoordinator.RunStartupCheckAsync(_services);
