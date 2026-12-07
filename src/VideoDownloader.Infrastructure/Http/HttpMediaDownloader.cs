@@ -253,6 +253,7 @@ public sealed class HttpMediaDownloader
         }
 
         var resource = BuildResource(variant, job);
+        var isBilibiliMedia = BilibiliCdnPreference.IsMediaHost(variant.SourceUrl);
         var url = variant.SourceUrl;
 
         var redirects = 0;
@@ -276,9 +277,11 @@ public sealed class HttpMediaDownloader
                 else
                 {
                     request.Headers.Range = new RangeHeaderValue(offset,
-                        IsParallelRangeHost(url)
-                            ? Math.Max(offset, Math.Min(offset + 1024 * 1024 - 1, (job.TotalBytes ?? long.MaxValue) - 1))
-                            : null);
+                        isBilibiliMedia
+                            ? Math.Max(offset, Math.Min(offset + 8L * 1024 * 1024 - 1, (job.TotalBytes ?? long.MaxValue) - 1))
+                            : IsParallelRangeHost(url)
+                                ? Math.Max(offset, Math.Min(offset + 1024 * 1024 - 1, (job.TotalBytes ?? long.MaxValue) - 1))
+                                : null);
                     request.Headers.Remove("If-Range");
                     if (offset > 0)
                         RequestMessageFactory.ApplyIfRange(request, job.ETag, job.LastModified);
@@ -340,6 +343,18 @@ public sealed class HttpMediaDownloader
             {
                 if (offset <= previousOffset)
                     throw new DownloadException(ErrorCodes.IncompleteDownload, "Partial response made no progress.");
+                redirects = 0;
+                continue;
+            }
+
+            if (!softMedia && isBilibiliMedia &&
+                response.StatusCode == HttpStatusCode.PartialContent &&
+                response.Content.Headers.ContentRange?.Length is long bilibiliTotal &&
+                offset < bilibiliTotal)
+            {
+                if (offset <= previousOffset)
+                    throw new DownloadException(ErrorCodes.IncompleteDownload, "Partial response made no progress.");
+                job.TotalBytes = bilibiliTotal;
                 redirects = 0;
                 continue;
             }

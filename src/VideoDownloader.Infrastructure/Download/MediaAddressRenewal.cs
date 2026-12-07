@@ -61,6 +61,11 @@ internal static class MediaAddressRenewal
                 var durable = matches.Where(v => !BilibiliCdnPreference.IsFragile(v.SourceUrl)).ToList();
                 if (durable.Count > 0)
                     matches = durable;
+                else if (validate is not null && matches.Count > 0)
+                {
+                    // Some regions only return Akamai addresses. A renewed signed URL is
+                    // usable when its media identity matches and the caller validates it.
+                }
                 else
                 {
                     errors.Add("renewed:only_fragile_cdn");
