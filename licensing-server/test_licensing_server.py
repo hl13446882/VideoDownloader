@@ -166,15 +166,33 @@ class AdminTests(unittest.TestCase):
 
     def test_latest_release_download_is_public_without_exposing_admin_route(self):
         self._seed_release()
-        status, body, headers = self.request('/download/latest', authorized=False, include_headers=True)
+        status, page = self.request('/download/latest', authorized=False)
+        self.assertEqual(200, status)
+        self.assertIn("name='machine_id'", page)
+        self.assertNotIn('/admin', page)
+        machine_id = 'c' * 64
+        status, body, headers = self.request('/download/latest', {'machine_id': machine_id}, authorized=False, include_headers=True)
         self.assertEqual(200, status)
         response_headers = {key.lower(): value for key, value in headers}
         self.assertEqual('application/zip', response_headers['content-type'])
         self.assertEqual('nosniff', response_headers['x-content-type-options'])
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
             self.assertEqual(['app/VideoDownloader.exe'], archive.namelist())
+        self.assertEqual(429, self.request('/download/latest', {'machine_id': 'd' * 64}, authorized=False)[0])
         self.assertEqual(303, self.request('/admin', authorized=False)[0])
         self.assertEqual(303, self.request('/admin/updates/download?channel=beta', authorized=False)[0])
+
+    def test_public_download_limits_machine_and_ip_independently(self):
+        machine_a, machine_b = 'a' * 64, 'b' * 64
+        self.assertIsNotNone(app.claim_public_download(machine_a, '192.0.2.1'))
+        self.assertIsNone(app.claim_public_download(machine_a, '192.0.2.2'))
+        self.assertIsNone(app.claim_public_download(machine_b, '192.0.2.1'))
+        self.assertIsNotNone(app.claim_public_download(machine_b, '192.0.2.2'))
+        with app.db() as connection:
+            rows = connection.execute('SELECT machine_hash, ip_hash FROM public_downloads').fetchall()
+            self.assertEqual(2, len(rows))
+            self.assertNotIn(machine_a, str([tuple(row) for row in rows]))
+            self.assertNotIn('192.0.2.1', str([tuple(row) for row in rows]))
 
     def test_release_download_requires_admin_and_existing_channel(self):
         self._seed_release()

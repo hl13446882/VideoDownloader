@@ -5,6 +5,7 @@ import bcrypt
 import hashlib
 import hmac
 import html
+import ipaddress
 import io
 import json
 import os
@@ -64,6 +65,14 @@ def initialize():
                 password_hash BLOB NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS public_downloads (
+                download_day TEXT NOT NULL,
+                machine_hash TEXT NOT NULL,
+                ip_hash TEXT NOT NULL,
+                downloaded_at TEXT NOT NULL,
+                UNIQUE(download_day, machine_hash),
+                UNIQUE(download_day, ip_hash)
+            );
         """)
         # Migrate the first deployment schema: heartbeats must not mutate records.
         columns = {row[1] for row in connection.execute("PRAGMA table_info(activations)")}
@@ -112,6 +121,31 @@ def initialize():
     if not SESSION_SECRET_FILE.exists():
         SESSION_SECRET_FILE.write_bytes(secrets.token_bytes(32))
         os.chmod(SESSION_SECRET_FILE, 0o600)
+
+
+def _download_hash(purpose, value):
+    return hmac.new(SESSION_SECRET_FILE.read_bytes(), purpose.encode() + b":" + value.encode(), hashlib.sha256).hexdigest()
+
+
+def claim_public_download(machine_id, client_ip):
+    day = utcnow().date().isoformat()
+    machine_hash = _download_hash("machine", machine_id)
+    canonical_ip = ipaddress.ip_address(client_ip).compressed
+    ip_hash = _download_hash("ip", canonical_ip)
+    try:
+        with db() as connection:
+            connection.execute(
+                "INSERT INTO public_downloads(download_day, machine_hash, ip_hash, downloaded_at) VALUES (?, ?, ?, ?)",
+                (day, machine_hash, ip_hash, iso(utcnow())))
+        return day, machine_hash
+    except sqlite3.IntegrityError:
+        return None
+
+
+def release_public_download_claim(reservation):
+    if reservation:
+        with db() as connection:
+            connection.execute("DELETE FROM public_downloads WHERE download_day=? AND machine_hash=?", reservation)
 
 
 def audit(connection, actor, action, target, old_value="", new_value="", when=None):
@@ -367,14 +401,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def send_release_download(self, channel):
+    def send_release_download(self, channel, machine_id=None):
+        reservation = None
+        if machine_id is not None:
+            try:
+                reservation = claim_public_download(machine_id, self.client_address[0])
+            except ValueError:
+                return self.send_error(HTTPStatus.BAD_REQUEST)
+            if reservation is None:
+                return self.send_page("今日下载次数已用完", "<h1>今日下载次数已用完</h1><p>同一台电脑或同一 IP 地址每天只能下载一次，请明天再试。</p>", HTTPStatus.TOO_MANY_REQUESTS)
         try:
             manifest, archive = build_release_zip(channel)
         except ValueError:
+            release_public_download_claim(reservation)
             return self.send_error(HTTPStatus.BAD_REQUEST)
         except FileNotFoundError:
+            release_public_download_claim(reservation)
             return self.send_error(HTTPStatus.NOT_FOUND)
         except PermissionError:
+            release_public_download_claim(reservation)
             return self.send_error(HTTPStatus.FORBIDDEN)
         version = str(manifest.get("version", "0.0.0"))
         safe_version = "".join(ch for ch in version if ch.isalnum() or ch in ".-_") or "0.0.0"
@@ -509,7 +554,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             return self.send_json(HTTPStatus.OK, {"status": "ok"})
         if path == "/download/latest":
-            return self.send_release_download("beta")
+            body = "<h1>下载 VideoDownloader</h1><p>请输入软件启动页面显示的机器 ID。每台电脑和每个 IP 地址每天各限下载一次。</p><form method='post' action='/download/latest'><input name='machine_id' minlength='64' maxlength='64' pattern='[0-9a-fA-F]{64}' required autocomplete='off' placeholder='64 位机器 ID'><button>下载最新版本</button></form>"
+            return self.send_page("下载 VideoDownloader", body)
         if path == "/api/v1/public-key":
             return self.send_json(HTTPStatus.OK, {"algorithm": "ECDSA-P256-SHA256", "public_key_pem": public_key_pem()})
         if path == "/admin/login":
@@ -545,6 +591,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == "/download/latest":
+            try:
+                machine_id = self.read_form().get("machine_id", "").strip().lower()
+            except (ValueError, UnicodeDecodeError):
+                return self.send_error(HTTPStatus.BAD_REQUEST)
+            if len(machine_id) != 64 or any(ch not in "0123456789abcdef" for ch in machine_id):
+                return self.send_error(HTTPStatus.BAD_REQUEST)
+            return self.send_release_download("beta", machine_id=machine_id)
         if path == "/api/v1/license/check":
             try:
                 payload = self.read_json(max_length=4096)
