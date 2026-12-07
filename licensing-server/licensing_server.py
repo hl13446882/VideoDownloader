@@ -11,6 +11,7 @@ import os
 import secrets
 import sqlite3
 import sys
+import tempfile
 import zipfile
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
@@ -268,6 +269,34 @@ def build_delta_zip(channel, paths):
     return buffer.getvalue()
 
 
+def build_release_zip(channel):
+    root = channel_dir(channel)
+    if root is None:
+        raise ValueError("invalid_channel")
+    files_root = (root / "files").resolve()
+    manifest = load_manifest(channel)
+    if not manifest:
+        raise FileNotFoundError("manifest_missing")
+    output = tempfile.TemporaryFile(mode="w+b")
+    try:
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED) as archive:
+            for entry in manifest.get("files", []):
+                relative = normalize_update_path(entry.get("path", ""))
+                if relative is None:
+                    raise PermissionError("path_not_allowed")
+                source = (files_root / relative).resolve()
+                if not str(source).startswith(str(files_root) + os.sep) and source != files_root:
+                    raise PermissionError("path_escape")
+                if not source.is_file():
+                    raise FileNotFoundError(relative)
+                archive.write(source, arcname=relative)
+        output.seek(0)
+        return manifest, output
+    except Exception:
+        output.close()
+        raise
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "VideoDownloaderLicense/1.0"
 
@@ -348,12 +377,13 @@ class Handler(BaseHTTPRequestHandler):
                 version = html.escape(str(manifest.get("version", "-")))
                 published = html.escape(str(manifest.get("published_at", "-")))
                 count = len(manifest.get("files", [])) if isinstance(manifest.get("files"), list) else 0
-                rows.append(f"<tr><td>{html.escape(channel_path.name)}</td><td>{version}</td><td>{published}</td><td>{count}</td></tr>")
+                download = html.escape("/admin/updates/download?" + urlencode({"channel": channel_path.name}), quote=True)
+                rows.append(f"<tr><td>{html.escape(channel_path.name)}</td><td>{version}</td><td>{published}</td><td>{count}</td><td><a href='{download}'>下载完整安装包</a></td></tr>")
         body = f"<div class='bar'><h1>客户端更新</h1><div>{html.escape(user)} | <a href='/admin/logout'>退出</a></div></div>"
         body += "<p><a href='/admin'>授权管理</a> | <a href='/admin/logs'>查看日志</a> | <a href='/admin/updates'>客户端更新</a> | <a href='/admin/users'>管理员账号</a> | <a href='/admin/password'>修改我的密码</a></p>"
         body += "<p>发布目录由 publish 脚本同步到服务器；文件树不对匿名开放，仅正版许可可通过 API 拉取差量包。</p>"
-        body += "<table><thead><tr><th>通道</th><th>版本</th><th>发布时间</th><th>文件数</th></tr></thead><tbody>"
-        body += "".join(rows) or "<tr><td colspan='4'>暂无已发布更新</td></tr>"
+        body += "<table><thead><tr><th>通道</th><th>版本</th><th>发布时间</th><th>文件数</th><th>下载</th></tr></thead><tbody>"
+        body += "".join(rows) or "<tr><td colspan='5'>暂无已发布更新</td></tr>"
         body += "</tbody></table>"
         return self.send_page("客户端更新", body)
 
@@ -469,6 +499,39 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return
             return self.updates_page(user)
+        if path == "/admin/updates/download":
+            user = self.require_admin()
+            if not user:
+                return
+            channel = parse_qs(urlparse(self.path).query).get("channel", ["beta"])[0]
+            try:
+                manifest, archive = build_release_zip(channel)
+            except ValueError:
+                return self.send_error(HTTPStatus.BAD_REQUEST)
+            except FileNotFoundError:
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            except PermissionError:
+                return self.send_error(HTTPStatus.FORBIDDEN)
+            version = str(manifest.get("version", "0.0.0"))
+            safe_version = "".join(ch for ch in version if ch.isalnum() or ch in ".-_" ) or "0.0.0"
+            safe_channel = "".join(ch for ch in channel if ch.isalnum() or ch in "-_" ) or "release"
+            channel_suffix = "" if safe_version.endswith("-" + safe_channel) else "-" + safe_channel
+            filename = f"VideoDownloader-{safe_version}{channel_suffix}.zip"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            archive.seek(0, os.SEEK_END)
+            size = archive.tell()
+            archive.seek(0)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                while chunk := archive.read(1024 * 1024):
+                    self.wfile.write(chunk)
+            finally:
+                archive.close()
+            return
         if path == "/admin/users":
             if not self.require_admin(): return
             return self.send_page("管理员账号", "<h1>添加管理员</h1><form method='post'><input name='username' placeholder='账号' required><input name='password' type='password' placeholder='初始密码，至少 8 位' required><button>添加</button></form><p><a href='/admin'>返回</a></p>")

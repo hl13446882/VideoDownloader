@@ -3,6 +3,8 @@ import json
 import tempfile
 import threading
 import unittest
+import zipfile
+import io
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -35,7 +37,7 @@ class AdminTests(unittest.TestCase):
         import shutil
         shutil.rmtree(self.temp.name, ignore_errors=True)
 
-    def request(self, path, data=None, api=False, authorized=True):
+    def request(self, path, data=None, api=False, authorized=True, include_headers=False):
         headers = {'Cookie': self.cookie} if authorized else {}
         body = None
         if data is not None:
@@ -46,7 +48,10 @@ class AdminTests(unittest.TestCase):
         response = connection.getresponse()
         raw = response.read()
         status = response.status
+        response_headers = response.getheaders()
         connection.close()
+        if include_headers:
+            return status, raw, response_headers
         if api and path.endswith('/delta'):
             return status, raw
         return status, raw.decode()
@@ -144,7 +149,25 @@ class AdminTests(unittest.TestCase):
             api=True)
         self.assertEqual(403, status)
         self.assertEqual(digest, manifest['files'][0]['sha256'])
-        self.assertEqual(200, self.request('/admin/updates')[0])
+        status, page = self.request('/admin/updates')
+        self.assertEqual(200, status)
+        self.assertIn('/admin/updates/download?channel=beta', page)
+
+    def test_admin_downloads_complete_published_release(self):
+        self._seed_release()
+        status, body, headers = self.request('/admin/updates/download?channel=beta', include_headers=True)
+        self.assertEqual(200, status)
+        response_headers = {key.lower(): value for key, value in headers}
+        self.assertEqual('application/zip', response_headers['content-type'])
+        self.assertIn('VideoDownloader-0.2.1-beta.zip', response_headers['content-disposition'])
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            self.assertEqual(['app/VideoDownloader.exe'], archive.namelist())
+            self.assertEqual(b'hello-update', archive.read('app/VideoDownloader.exe'))
+
+    def test_release_download_requires_admin_and_existing_channel(self):
+        self._seed_release()
+        self.assertEqual(303, self.request('/admin/updates/download?channel=beta', authorized=False)[0])
+        self.assertEqual(404, self.request('/admin/updates/download?channel=missing')[0])
 
 
 if __name__ == '__main__':
