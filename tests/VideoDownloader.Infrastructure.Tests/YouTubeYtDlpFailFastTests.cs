@@ -1,9 +1,18 @@
 using VideoDownloader.Infrastructure.Detection.Sites.YouTube;
+using VideoDownloader.Core.Contracts;
 
 namespace VideoDownloader.Infrastructure.Tests;
 
 public sealed class YouTubeYtDlpFailFastTests
 {
+    [Fact]
+    public void Default_Client_Is_Tried_Before_Historical_Fallback_Clients()
+    {
+        Assert.Equal(
+            [ProbeMethods.YtDlpDefault, ProbeMethods.YtDlpPotMweb, ProbeMethods.YtDlpWebEmbedded],
+            YouTubeYtDlpExtractor.YouTubeClientAttemptOrder().Select(ProbeMethods.YouTubeClientMethod));
+    }
+
     [Fact]
     public void BundledRuntime_IsResolvedIndependentlyOfProcessPath()
     {

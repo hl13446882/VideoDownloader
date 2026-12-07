@@ -98,20 +98,11 @@ public class YouTubeYtDlpExtractor : IExternalSiteResolver
                     siteId);
             }
 
-            // Contract: only real address methods — pot_mweb → default → web_embedded.
-            // Do not poll android/ios/web/tv_embedded as peer ledger methods.
-            string?[] clientAttemptsDefault =
-            [
-                ProbeMethods.YouTubeExtractorArgs(ProbeMethods.YtDlpPotMweb),
-                ProbeMethods.YouTubeExtractorArgs(ProbeMethods.YtDlpDefault),
-                ProbeMethods.YouTubeExtractorArgs(ProbeMethods.YtDlpWebEmbedded)
-            ];
-            var rankedClients = _probeStats.OrderBySuccessCount(
-                SiteIds.YouTube,
-                clientAttemptsDefault,
-                ProbeMethods.YouTubeClientMethod);
-            var clientAttempts = (rankedClients is { Count: > 0 } ? rankedClients : clientAttemptsDefault).ToList();
-            // Session conditions do not override the success-rate order of methods.
+            // Start with yt-dlp's default client. Historical success totals are biased by
+            // old network conditions and must not move the low-success mweb client ahead of
+            // the default client for every new page. Keep the remaining supported fallbacks.
+            var clientAttemptsDefault = YouTubeClientAttemptOrder();
+            var clientAttempts = clientAttemptsDefault;
             string?[] cookieAttempts = cookieFile is null ? [null] : [cookieFile, null];
 
             try
@@ -411,6 +402,13 @@ public class YouTubeYtDlpExtractor : IExternalSiteResolver
         }
         return null; // yt-dlp retains its own supported PATH discovery.
     }
+
+    internal static string?[] YouTubeClientAttemptOrder() =>
+    [
+        ProbeMethods.YouTubeExtractorArgs(ProbeMethods.YtDlpDefault),
+        ProbeMethods.YouTubeExtractorArgs(ProbeMethods.YtDlpPotMweb),
+        ProbeMethods.YouTubeExtractorArgs(ProbeMethods.YtDlpWebEmbedded)
+    ];
 
     private static string CanonicalizePageUrl(Uri pageUrl)
     {
