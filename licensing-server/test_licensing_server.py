@@ -164,6 +164,18 @@ class AdminTests(unittest.TestCase):
             self.assertEqual(['app/VideoDownloader.exe'], archive.namelist())
             self.assertEqual(b'hello-update', archive.read('app/VideoDownloader.exe'))
 
+    def test_latest_release_download_is_public_without_exposing_admin_route(self):
+        self._seed_release()
+        status, body, headers = self.request('/download/latest', authorized=False, include_headers=True)
+        self.assertEqual(200, status)
+        response_headers = {key.lower(): value for key, value in headers}
+        self.assertEqual('application/zip', response_headers['content-type'])
+        self.assertEqual('nosniff', response_headers['x-content-type-options'])
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            self.assertEqual(['app/VideoDownloader.exe'], archive.namelist())
+        self.assertEqual(303, self.request('/admin', authorized=False)[0])
+        self.assertEqual(303, self.request('/admin/updates/download?channel=beta', authorized=False)[0])
+
     def test_release_download_requires_admin_and_existing_channel(self):
         self._seed_release()
         self.assertEqual(303, self.request('/admin/updates/download?channel=beta', authorized=False)[0])

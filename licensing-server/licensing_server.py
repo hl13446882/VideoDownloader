@@ -367,6 +367,34 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_release_download(self, channel):
+        try:
+            manifest, archive = build_release_zip(channel)
+        except ValueError:
+            return self.send_error(HTTPStatus.BAD_REQUEST)
+        except FileNotFoundError:
+            return self.send_error(HTTPStatus.NOT_FOUND)
+        except PermissionError:
+            return self.send_error(HTTPStatus.FORBIDDEN)
+        version = str(manifest.get("version", "0.0.0"))
+        safe_version = "".join(ch for ch in version if ch.isalnum() or ch in ".-_") or "0.0.0"
+        safe_channel = "".join(ch for ch in channel if ch.isalnum() or ch in "-_") or "release"
+        channel_suffix = "" if safe_version.endswith("-" + safe_channel) else "-" + safe_channel
+        filename = f"VideoDownloader-{safe_version}{channel_suffix}.zip"
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(archive.seek(0, os.SEEK_END)))
+        archive.seek(0)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            while chunk := archive.read(1024 * 1024):
+                self.wfile.write(chunk)
+        finally:
+            archive.close()
+
     def updates_page(self, user):
         rows = []
         if UPDATE_ROOT.exists():
@@ -480,6 +508,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/health":
             return self.send_json(HTTPStatus.OK, {"status": "ok"})
+        if path == "/download/latest":
+            return self.send_release_download("beta")
         if path == "/api/v1/public-key":
             return self.send_json(HTTPStatus.OK, {"algorithm": "ECDSA-P256-SHA256", "public_key_pem": public_key_pem()})
         if path == "/admin/login":
@@ -504,34 +534,7 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return
             channel = parse_qs(urlparse(self.path).query).get("channel", ["beta"])[0]
-            try:
-                manifest, archive = build_release_zip(channel)
-            except ValueError:
-                return self.send_error(HTTPStatus.BAD_REQUEST)
-            except FileNotFoundError:
-                return self.send_error(HTTPStatus.NOT_FOUND)
-            except PermissionError:
-                return self.send_error(HTTPStatus.FORBIDDEN)
-            version = str(manifest.get("version", "0.0.0"))
-            safe_version = "".join(ch for ch in version if ch.isalnum() or ch in ".-_" ) or "0.0.0"
-            safe_channel = "".join(ch for ch in channel if ch.isalnum() or ch in "-_" ) or "release"
-            channel_suffix = "" if safe_version.endswith("-" + safe_channel) else "-" + safe_channel
-            filename = f"VideoDownloader-{safe_version}{channel_suffix}.zip"
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-            archive.seek(0, os.SEEK_END)
-            size = archive.tell()
-            archive.seek(0)
-            self.send_header("Content-Length", str(size))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            try:
-                while chunk := archive.read(1024 * 1024):
-                    self.wfile.write(chunk)
-            finally:
-                archive.close()
-            return
+            return self.send_release_download(channel)
         if path == "/admin/users":
             if not self.require_admin(): return
             return self.send_page("管理员账号", "<h1>添加管理员</h1><form method='post'><input name='username' placeholder='账号' required><input name='password' type='password' placeholder='初始密码，至少 8 位' required><button>添加</button></form><p><a href='/admin'>返回</a></p>")
