@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using VideoDownloader.Core.Contracts;
@@ -319,10 +320,20 @@ public sealed class BilibiliYtDlpExtractor : IExternalSiteResolver
         return videos;
     }
 
-    private static string CanonicalizePageUrl(Uri pageUrl)
+    internal static string CanonicalizePageUrl(Uri pageUrl)
     {
-        // Bilibili-only: strip fragment; leave BV/aid path intact.
+        // Localized Bilibili routes such as /zh-Hans/video/BV... are not recognized
+        // by yt-dlp's Bilibili extractor and fall through to the Generic player page.
+        // Drop only the locale segment before /video; retain BV/aid, query, and fragment-free URL.
         var builder = new UriBuilder(pageUrl) { Fragment = string.Empty };
+        var segments = builder.Path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length >= 3 &&
+            segments[1].Equals("video", StringComparison.OrdinalIgnoreCase) &&
+            Regex.IsMatch(segments[0], @"^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            var trailingSlash = builder.Path.EndsWith("/", StringComparison.Ordinal);
+            builder.Path = "/" + string.Join('/', segments.Skip(1)) + (trailingSlash ? "/" : string.Empty);
+        }
         return builder.Uri.AbsoluteUri;
     }
 
