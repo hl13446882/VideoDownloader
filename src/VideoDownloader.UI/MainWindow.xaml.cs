@@ -16,7 +16,7 @@ public partial class MainWindow : Window
     private readonly MainViewModel _viewModel;
     private readonly DispatcherTimer _timer;
     private readonly Dictionary<Guid, WebView2> _webViews = new();
-    private readonly DispatcherTimer _sidebarHideTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer _sidebarHideTimer = new() { Interval = TimeSpan.FromSeconds(10) };
     private bool _isClosing;
     private bool _allowClose;
     private bool _suppressQueueSelectionSync;
@@ -35,26 +35,27 @@ public partial class MainWindow : Window
         };
         _timer.Tick += (_, _) => _viewModel.TickDownloads();
         _timer.Start();
-        _sidebarHideTimer.Tick += (_, _) =>
-        {
-            if (SidePanel.IsMouseOver ||
-                DownloadQueueList.ContextMenu?.IsOpen == true || Mouse.Captured is not null) return;
-            _sidebarHideTimer.Stop();
-            _viewModel.IsSidePanelVisible = false;
-        };
+        _sidebarHideTimer.Tick += (_, _) => SetSidePanelVisible(false);
 
         Loaded += OnLoadedAsync;
         Closing += OnClosing;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
     }
 
-    private void OnSidePanelMouseEnter(object sender, MouseEventArgs e)
+    private void OnSidePanelToggleClick(object sender, RoutedEventArgs e)
     {
-        _sidebarHideTimer.Stop();
-        _viewModel.IsSidePanelVisible = true;
+        SetSidePanelVisible(!_viewModel.IsSidePanelVisible);
     }
 
-    private void OnSidePanelMouseLeave(object sender, MouseEventArgs e) => _sidebarHideTimer.Start();
+    private void SetSidePanelVisible(bool isVisible)
+    {
+        _sidebarHideTimer.Stop();
+        _viewModel.IsSidePanelVisible = isVisible;
+        SidePanelToggleButton.Content = isVisible ? "›" : "‹";
+        SidePanelToggleButton.ToolTip = isVisible ? "收起侧栏 / Hide sidebar" : "展开侧栏 / Show sidebar";
+        if (isVisible)
+            _sidebarHideTimer.Start();
+    }
 
     private void OnDownloadQueueSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
